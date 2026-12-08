@@ -79,7 +79,7 @@ DEFAULT_CONFIG = {
                     "name": "Impuesto eléctrico",
                     "unique_id": "electricity_tax",
                     "value": 5.112696,
-                    "unit": "%",
+                    "unit_of_measurement": "%",
                     "icon": "mdi:bank",
                     "state_class": "measurement"
                 },
