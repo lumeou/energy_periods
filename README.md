@@ -1,17 +1,18 @@
 # ⚡️ Energy Periods Tariff Engine (Home Assistant)
 
-A robust and highly accurate custom integration designed to calculate real-time energy costs by analyzing complex, multi-layered tariff structures based on time of day, working days, and holidays.
+A custom integration that provides tariff data based on schedules, holidays and optional external Home Assistant sensors.
 
 ## ✨ Core Capabilities
 
-This engine moves beyond simple period detection; it acts as a full tariff analysis system capable of modeling modern utility rates:
+The integration can model several components of an electricity tariff:
 
 *   **Multi-Tariff Support**: Supports defining and tracking different rate components within a single structure (e.g., **Consumption Rate**, **Peak/Power Rate**, and **Standing Charges**).
 *   **Time-Based Periodization**: Determines the current energy period (e.g., Peak, Off-Peak) based on highly configurable schedules for both **Working Days** and **Non-Working Days**.
-*   **Cost Calculation Engine**: Calculates crucial financial metrics in real time:
+*   **Tariff data**: Exposes:
     *   Current Energy Consumption Price (€/kWh).
     *   Daily Power Cost estimate (based on contracted power levels and rates).
-    *   Standing Charge monitoring.
+    *   Standing charge values, including values from external sensors.
+*   **History**: Rebuilds hourly long-term statistics from configured tariffs and available external sensor statistics.
 *   **Flexible Data Ingestion**: Connects to multiple external holiday sources via the **iCalendar (ICS)** standard, ensuring reliable holiday awareness regardless of the provider's method.
 *   **Robust Validation Layer**: Includes a rigorous configuration validation process that ensures all loaded tariff data adheres to strict schemas, preventing runtime errors due to malformed setup.
 
@@ -25,8 +26,11 @@ The integration exposes comprehensive sensor data for easy monitoring:
 * **Power Term**
     * `sensor.power_term_period`: The currently active power term period.
     * `sensor.power_term_daily_price`: Estimated daily operational power cost.
-* **Standing Charges**
-    * `sensor.standing_charge_[name]`: Dynamic sensors for each configured standing charge.
+    * Per-period power prices and contracted power values.
+* **Standing Charges** (Static or Dynamic)
+    * `sensor.standing_charge_[name]`: Sensors for each configured standing charge.
+    * **Static**: Fixed values (e.g., meter rental)
+    * **Dynamic**: Values from external sensors (e.g., excess compensation)
 * **Calendar & Holidays**
     * `binary_sensor.is_weekend`: True if today is a weekend.
     * `binary_sensor.is_holiday`: Active status flag for public holidays.
@@ -49,16 +53,16 @@ To maintain high performance and stability within Home Assistant:
 The integration uses a highly flexible, JSON-based schema that supports **date-range-based evolution**. This allows you to plan future tariff changes in advance within a single configuration.
 
 The schema is structured into three main layers:
-* **Consumption Layer**: Defines time-based periods (e.g., Peak, Off-Peak) and their corresponding prices (€/kWh).
+* **Consumption Layer**: Defines time-based periods and prices (€/kWh), or uses an external price sensor.
 * **Power Layer**: Manages power term periods, prices, and contracted power levels.
-* **Standing Charges**: Allows for additional static or dynamic charges.
+* **Standing Charges**: Allows for both **static** and **dynamic** values:
+  - **Static**: Fixed values (e.g., meter rental fee)
+  - **Dynamic**: Real-time values from external Home Assistant sensors (e.g., excess compensation pricing, dynamic tariffs)
 
 For a complete guide, including full JSON structure and practical examples, please refer to [README_TARIFFS.md](./README_TARIFFS.md).
 
 ---
 
 ### 🚀 Roadmap
-* **Enhanced Holiday Management**: 
-    * Support for multiple ICS sources via the initial configuration flow.
-    * Ability to manage and reconfigure ICS sources through the Options Flow.
-* **Advanced Rate Models**: Integration with more complex models (e.g., seasonal adjustments).
+* Manage multiple holiday sources through the configuration flow.
+* Support additional rate models.

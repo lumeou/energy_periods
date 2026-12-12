@@ -51,11 +51,11 @@ The Energy Periods integration supports **tariff configurations with date ranges
 **Key points:**
 - `from_date`: When this tariff becomes active (format: `YYYY-MM-DD`)
 - `to_date`: When this tariff expires (format: `YYYY-MM-DD` or `null` for open-ended)
-- `consumption`: To define consumption tariff, by defining periods and prices for each period
+- `consumption`: Define periods and prices, or use an external price sensor
 - `power`: To define power term tariff, by defining periods and prices plus contracted power for each period
 - `periods`: Time-based periods definition (working_day, non_working_day, fallback)
 - `prices`: Price mappings for each period type
-- `standing_charges`: List of other standing charges, by defining some static attributes
+- `standing_charges`: List of additional values, static or from external sensors
 
 ## Configuration Examples
 
@@ -117,6 +117,51 @@ See `TARIFFS_EXAMPLE.json` for a complete example with:
 - 2026 pricing (different rates)
 - Automatic switching on Jan 1, 2026
 
+### Example 3: External price and export compensation
+
+In an existing tariff entry, retain the usual `power` configuration and replace
+`consumption` and `standing_charges` as appropriate:
+
+```json
+{
+  "consumption": {
+    "source": "external_sensor",
+    "sensor_entity_id": "sensor.pvpc_price"
+  },
+  "standing_charges": [
+    {
+      "name": "Meter rental",
+      "unique_id": "meter_rent",
+      "value": 0.027,
+      "unit_of_measurement": "€/day"
+    },
+    {
+      "name": "Export compensation",
+      "unique_id": "export_compensation",
+      "source": "external_sensor",
+      "sensor_entity_id": "sensor.export_price",
+      "unit_of_measurement": "€/kWh"
+    }
+  ]
+}
+```
+
+External consumption uses `€/kWh`; `periods` may optionally be provided for
+period detection, but `prices` cannot be combined with an external sensor.
+An external standing charge requires an explicit unit and cannot also have
+`value`. Source sensor units must match exactly; no conversion is performed.
+Unavailable, non-numeric or mismatched sources yield an unknown value.
+Values, including tax percentages, are exposed without applying billing rules.
+Per-period power prices and contracted power are exposed separately and their
+hourly statistics can be rebuilt. The existing daily power sensor retains its
+contracted-power calculation.
+
+The history rebuild copies available hourly long-term statistics from the
+external sensor for each applicable tariff range. The source must have recorded
+hourly statistics with a mean and the matching unit. Missing or incompatible
+hours are skipped and logged; existing target statistics for those hours are
+not deleted. It cannot recover data that the source did not record.
+
 ## How to Use
 
 1. **Prepare your JSON file**
@@ -140,7 +185,8 @@ See `TARIFFS_EXAMPLE.json` for a complete example with:
 The JSON is validated for:
 
 - ✅ Valid JSON syntax
-- ✅ Required fields: `consumption`, `power`, and `periods`, `prices` for both
+- ✅ Required fields: `consumption` and `power`; scheduled tariffs require `periods` and `prices`
+- ✅ External consumption and standing charges require a valid sensor ID
 - ✅ Tariff dates format (YYYY-MM-DD or null)
 - ✅ Period time format (HH:MM)
 - ✅ No overlapping periods within a day type

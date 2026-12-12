@@ -8,7 +8,12 @@ from homeassistant.util import dt as dt_util
 
 from .providers import get_provider
 from .coordinator import EnergyPeriodsCoordinator
-from .history import async_backfill_energy_consumption_price_history, async_backfill_power_term_daily_price_history, async_backfill_standing_charge_history
+from .history import (
+    async_backfill_energy_consumption_price_history,
+    async_backfill_power_component_history,
+    async_backfill_power_term_daily_price_history,
+    async_backfill_standing_charge_history,
+)
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -49,6 +54,14 @@ async def async_setup(hass, config):
         )
 
         await async_backfill_power_term_daily_price_history(
+            hass,
+            entry,
+            coordinator,
+            call.data["start_date"],
+            call.data.get("end_date"),
+        )
+
+        await async_backfill_power_component_history(
             hass,
             entry,
             coordinator,

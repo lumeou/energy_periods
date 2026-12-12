@@ -27,10 +27,16 @@ ICS: es responsabilidad de quien configura el origen de datos.
 """
 
 import logging
-from datetime import date, datetime, timedelta
+import math
+from datetime import date, datetime, timedelta, timezone
 
+from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import StatisticMeanType, StatisticData, StatisticMetaData
-from homeassistant.components.recorder.statistics import async_import_statistics
+from homeassistant.components.recorder.statistics import (
+    async_import_statistics,
+    get_metadata,
+    statistics_during_period,
+)
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
@@ -38,6 +44,44 @@ from .const import DOMAIN
 from .tariff_engine import get_period
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _read_external_statistics(hass, entity_ids: set[str], start: datetime, end: datetime):
+    """Read hourly source statistics and their original units in the recorder thread."""
+    metadata = get_metadata(hass, statistic_ids=entity_ids)
+    rows = statistics_during_period(
+        hass, start, end, entity_ids, "hour", None, {"mean", "min", "max"}
+    )
+    return {
+        entity_id: (
+            metadata[entity_id][1].get("unit_of_measurement"),
+            {datetime.fromtimestamp(row["start"], timezone.utc): row for row in rows.get(entity_id, [])},
+        )
+        for entity_id in entity_ids if entity_id in metadata
+    }
+
+
+async def _async_external_statistics(hass, entity_ids: set[str], start: datetime, end: datetime):
+    if not entity_ids:
+        return {}
+    return await get_instance(hass).async_add_executor_job(
+        _read_external_statistics, hass, entity_ids, start, end
+    )
+
+
+def _external_point(source_stats: dict, entity_id: str, expected_unit: str, current: datetime):
+    source = source_stats.get(entity_id)
+    if source is None or source[0] != expected_unit:
+        return None
+    row = source[1].get(current)
+    if row is None or row.get("mean") is None or not math.isfinite(row["mean"]):
+        return None
+    point = StatisticData(start=current, mean=row["mean"])
+    if row.get("min") is not None and math.isfinite(row["min"]):
+        point["min"] = row["min"]
+    if row.get("max") is not None and math.isfinite(row["max"]):
+        point["max"] = row["max"]
+    return point
 
 
 def _is_non_working_day(day: date, holidays: dict) -> bool:
@@ -146,9 +190,27 @@ async def async_backfill_energy_consumption_price_history(
 
     stats: list[StatisticData] = []
     current = start_utc
+    sources = {
+        tariff["consumption"]["sensor_entity_id"]
+        for tariff in options.get("tariffs", [])
+        if tariff.get("consumption", {}).get("source") == "external_sensor"
+    }
+    source_stats = await _async_external_statistics(hass, sources, start_utc, end_utc)
+    missing = 0
 
     while current < end_utc:
         local_dt = dt_util.as_local(current)
+        consumption = _get_consumption_tariff_for_date(options, local_dt.date())
+        if consumption.get("source") == "external_sensor":
+            point = _external_point(
+                source_stats, consumption["sensor_entity_id"], "€/kWh", current
+            )
+            if point is None:
+                missing += 1
+            else:
+                stats.append(point)
+            current += timedelta(hours=1)
+            continue
         
         # Obtener periods y prices para esta fecha
         periods = _get_consumption_periods_for_date(options, local_dt.date())
@@ -174,7 +236,13 @@ async def async_backfill_energy_consumption_price_history(
         unit_class=None
     )
 
-    async_import_statistics(hass, metadata, stats)
+    if stats:
+        async_import_statistics(hass, metadata, stats)
+    if missing:
+        _LOGGER.warning(
+            "No se reconstruyeron %s horas de consumo: faltan estadísticas externas o la unidad no coincide; los datos existentes no se borran",
+            missing,
+        )
 
     _LOGGER.info(
         "Reconstruidos %s puntos horarios de histórico para %s (%s -> %s)",
@@ -265,6 +333,59 @@ async def async_backfill_power_term_daily_price_history(
     return len(stats)
 
 
+async def async_backfill_power_component_history(
+    hass, entry, coordinator, start_date: date, end_date: date | None = None
+) -> int:
+    """Rebuild configured power prices and contracted power as hourly statistics."""
+    start = dt_util.as_utc(dt_util.start_of_local_day(start_date)).replace(
+        minute=0, second=0, microsecond=0
+    )
+    end = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    if end_date is not None:
+        end = min(end, dt_util.as_utc(
+            dt_util.start_of_local_day(end_date) + timedelta(days=1)
+        ).replace(minute=0, second=0, microsecond=0))
+    if start >= end:
+        return 0
+
+    stats = {}
+    current = start
+    while current < end:
+        tariff = coordinator.get_active_tariff(dt_util.as_local(current).date())
+        if tariff:
+            power = tariff.get("power", {})
+            for key in ("prices", "contracted_power"):
+                for period, value in power.get(key, {}).items():
+                    stats.setdefault((key, period), []).append(
+                        StatisticData(start=current, mean=value, min=value, max=value)
+                    )
+        current += timedelta(hours=1)
+
+    registry = er.async_get(hass)
+    total = 0
+    for (key, period), points in stats.items():
+        component = "power_price" if key == "prices" else "contracted_power"
+        entity_id = registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{entry.entry_id}_{component}_{period}"
+        )
+        if entity_id is None:
+            _LOGGER.warning("No se encontró la entidad de potencia %s/%s", key, period)
+            continue
+        label = "Power Price" if key == "prices" else "Contracted Power"
+        metadata = StatisticMetaData(
+            mean_type=StatisticMeanType.ARITHMETIC,
+            has_sum=False,
+            source="recorder",
+            statistic_id=entity_id,
+            name=f"{entry.title} {label} {period}",
+            unit_of_measurement="€/kW/day" if key == "prices" else "kW",
+            unit_class=None,
+        )
+        async_import_statistics(hass, metadata, points)
+        total += len(points)
+    return total
+
+
 def _standing_charge_entity_id(hass, entry, charge_id: str):
     """Localiza el entity_id real del sensor de cargo fijo de esta entrada."""
     ent_reg = er.async_get(hass)
@@ -290,6 +411,23 @@ async def async_backfill_standing_charge_history(
         _LOGGER.debug("Nada que reconstruir: rango vacío")
         return
 
+    sources = {
+        charge["sensor_entity_id"]
+        for tariff in entry.options.get("tariffs", [])
+        for charge in tariff.get("standing_charges", [])
+        if charge.get("source") == "external_sensor"
+    }
+    source_stats = await _async_external_statistics(hass, sources, start_utc, end_utc)
+    missing = {}
+    configured_charges = {
+        charge["unique_id"]: charge
+        for tariff in entry.options.get("tariffs", [])
+        for charge in tariff.get("standing_charges", [])
+    }
+    configured_charges.update({
+        charge["unique_id"]: charge for charge in coordinator.get_standing_charges()
+    })
+
     # 2. Estructuras de acumulación dinámicas
     # Estructura: { "charge_id": [StatisticData, StatisticData, ...] }
     charges_stats: dict[str, list[StatisticData]] = {}
@@ -300,7 +438,7 @@ async def async_backfill_standing_charge_history(
     last_processed_local_date = None
     
     # Cachés diarias
-    current_day_charges: dict[str, float] = {} # { "charge_id": valor_ese_dia }
+    current_day_charges: dict[str, dict] = {}
 
     # 3. BUCLE HORARIO GLOBAL
     while current < end_utc:
@@ -318,12 +456,13 @@ async def async_backfill_standing_charge_history(
                 for charge in standing_charges:
                     c_id = charge.get("unique_id")
                     if c_id:
-                        current_day_charges[c_id] = charge.get("value", 0.0)
+                        current_day_charges[c_id] = charge
                         
                         # Guardamos/actualizamos la metadata con la última que veamos pasar
+                        display_charge = configured_charges[c_id]
                         charges_metadata[c_id] = {
-                            "name": charge.get("name", c_id.replace("_", " ").title()),
-                            "unit": charge.get("unit_of_measurement", "€/day")
+                            "name": display_charge.get("name", c_id.replace("_", " ").title()),
+                            "unit": display_charge.get("unit_of_measurement", "€/day")
                         }
             
             last_processed_local_date = local_date
@@ -335,10 +474,22 @@ async def async_backfill_standing_charge_history(
                 charges_stats[known_id] = []
             
             # Buscamos el valor de hoy, si no existía el cargo hoy, imputamos 0.0
-            val = current_day_charges.get(known_id, 0.0)
-            charges_stats[known_id].append(
-                StatisticData(start=current, mean=val, min=val, max=val)
-            )
+            charge = current_day_charges.get(known_id)
+            if charge and charge.get("unit_of_measurement", "€/day") != charges_metadata[known_id]["unit"]:
+                missing[known_id] = missing.get(known_id, 0) + 1
+                continue
+            if charge and charge.get("source") == "external_sensor":
+                point = _external_point(
+                    source_stats, charge["sensor_entity_id"],
+                    charge.get("unit_of_measurement", "€/day"), current
+                )
+                if point is None:
+                    missing[known_id] = missing.get(known_id, 0) + 1
+                    continue
+            else:
+                val = charge["value"] if charge else 0.0
+                point = StatisticData(start=current, mean=val, min=val, max=val)
+            charges_stats[known_id].append(point)
 
         current += timedelta(hours=1)
 
@@ -350,6 +501,11 @@ async def async_backfill_standing_charge_history(
         # entity_id = f"sensor.{entry.entry_id}_standing_charge_{c_id}"
         entity_id = _standing_charge_entity_id(hass, entry, c_id)
         meta_info = charges_metadata[c_id]
+        if entity_id is None:
+            _LOGGER.warning("No se encontró la entidad del cargo %s; no se reconstruye su histórico", c_id)
+            continue
+        if not stats_list:
+            continue
         
         metadata = StatisticMetaData(
             # has_mean=True,
@@ -364,6 +520,12 @@ async def async_backfill_standing_charge_history(
         async_import_statistics(hass, metadata, stats_list)
 
         total_stats += len(stats_list)
+
+    for c_id, count in missing.items():
+        _LOGGER.warning(
+            "No se reconstruyeron %s horas del cargo %s: faltan estadísticas externas o la unidad no coincide; los datos existentes no se borran",
+            count, c_id,
+        )
         
     _LOGGER.info(
         "Reconstrucción completada para la entrada %s. %s cargos fijos procesados. Total de puntos horarios reconstruidos: %s", 

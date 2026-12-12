@@ -1,6 +1,7 @@
 from datetime import datetime
 import json
 import logging
+import re
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -133,6 +134,23 @@ def validate_tariff(tariff: dict, index: int, tariff_type: str):
     if not isinstance(tariff, dict):
         raise ValueError(f"Tariff {tariff_type} {index} must be a dict")
 
+    if "source" in tariff or "sensor_entity_id" in tariff:
+        if tariff_type != "consumption":
+            raise ValueError("External sensors are only supported for consumption")
+        validate_external_sensor(tariff, f"Tariff {tariff_type} {index}")
+        if tariff.get("unit_of_measurement", "€/kWh") != "€/kWh":
+            raise ValueError(f"Tariff {tariff_type} {index} external sensor must use €/kWh")
+        if "prices" in tariff:
+            raise ValueError(f"Tariff {tariff_type} {index} cannot combine an external sensor and prices")
+        if "periods" in tariff:
+            periods = tariff["periods"]
+            if not isinstance(periods, dict):
+                raise ValueError(f"Tariff {tariff_type} {index} 'periods' must be a dict")
+            for day_type in ["working_day", "non_working_day"]:
+                if day_type in periods:
+                    validate_periods(periods[day_type])
+        return
+
     if "periods" not in tariff:
         raise ValueError(f"Tariff {tariff_type} {index} must have 'periods'")
     
@@ -157,6 +175,15 @@ def validate_tariff(tariff: dict, index: int, tariff_type: str):
         if price < 0:
             raise ValueError(f"Tariff {tariff_type} {index}, price for '{ptype}' cannot be negative")
 
+def validate_external_sensor(config: dict, context: str):
+    """Validate an external Home Assistant sensor reference."""
+    if config.get("source") != "external_sensor":
+        raise ValueError(f"{context} 'source' must be 'external_sensor'")
+    entity_id = config.get("sensor_entity_id")
+    if not isinstance(entity_id, str) or not re.fullmatch(r"sensor\.[a-z0-9_]+", entity_id):
+        raise ValueError(f"{context} must have a valid sensor entity ID")
+
+
 def validate_standing_charges(standing_charges: list, index: int):
     """Valida la lista de cargos fijos (standing charges)."""
     if not isinstance(standing_charges, list):
@@ -166,11 +193,21 @@ def validate_standing_charges(standing_charges: list, index: int):
         if not isinstance(charge, dict):
             raise ValueError(f"Tariff {index} standing charge {i} must be a dict")
         
-        required_keys = ["name", "unique_id", "value"]
+        required_keys = ["name", "unique_id"]
         for key in required_keys:
             if key not in charge:
                 raise ValueError(f"Tariff {index} standing charge {i} must have '{key}'")
         
+        if "source" in charge or "sensor_entity_id" in charge:
+            if "value" in charge:
+                raise ValueError(f"Tariff {index} standing charge {i} cannot have both value and source")
+            validate_external_sensor(charge, f"Tariff {index} standing charge {i}")
+            if not isinstance(charge.get("unit_of_measurement"), str) or not charge["unit_of_measurement"].strip():
+                raise ValueError(f"Tariff {index} standing charge {i} must specify its unit_of_measurement")
+            continue
+
+        if "value" not in charge:
+            raise ValueError(f"Tariff {index} standing charge {i} must have 'value' or an external sensor")
         if not isinstance(charge["value"], (int, float)):
             raise ValueError(f"Tariff {index} standing charge {i} 'value' must be a number")
         

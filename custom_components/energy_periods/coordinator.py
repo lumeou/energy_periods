@@ -1,4 +1,5 @@
 import logging
+import math
 
 from datetime import timedelta
 from datetime import date
@@ -91,6 +92,9 @@ class EnergyPeriodsCoordinator(DataUpdateCoordinator):
         return self.get_active_consumption_tariff().get("periods", {})
 
     def get_current_consumption_period(self):
+        tariff = self.get_active_consumption_tariff()
+        if tariff.get("source") == "external_sensor" and "periods" not in tariff:
+            return None
         now = dt_util.now()
         is_non_working_day = self.is_non_working_day()
 
@@ -110,9 +114,32 @@ class EnergyPeriodsCoordinator(DataUpdateCoordinator):
         return self.get_active_consumption_tariff().get("prices", {})
 
     def get_current_consumption_price(self):
+        tariff = self.get_active_consumption_tariff()
+        if tariff.get("source") == "external_sensor":
+            return self.get_external_sensor_value(tariff, "€/kWh")
         period_type = self.get_current_consumption_period()
         prices = self.get_consumption_prices()
         return prices.get(period_type, 0.0)
+
+    def get_external_sensor_value(self, config: dict, expected_unit: str):
+        """Return the external sensor's numeric value without calculation."""
+        entity_id = config["sensor_entity_id"]
+        state = self.hass.states.get(entity_id)
+        if state is None or state.state in ("unknown", "unavailable"):
+            return None
+        unit = state.attributes.get("unit_of_measurement")
+        if unit != expected_unit:
+            _LOGGER.warning("Sensor %s has unit %r, expected %r", entity_id, unit, expected_unit)
+            return None
+        try:
+            value = float(state.state)
+        except (ValueError, TypeError):
+            _LOGGER.warning("Sensor %s has non-numeric state %r", entity_id, state.state)
+            return None
+        if not math.isfinite(value):
+            _LOGGER.warning("Sensor %s has non-finite state %r", entity_id, state.state)
+            return None
+        return value
 
     def get_power_prices(self):
         return self.get_active_power_tariff().get("prices", {})
