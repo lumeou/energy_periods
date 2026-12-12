@@ -61,6 +61,11 @@ The schema is structured into three main layers:
 
 For a complete guide, including full JSON structure and practical examples, please refer to [README_TARIFFS.md](./README_TARIFFS.md).
 
+## Development
+
+Set up the pinned development environment and run the available checks using
+[`DEVELOPMENT.md`](./DEVELOPMENT.md).
+
 ---
 
 ### 🚀 Roadmap
